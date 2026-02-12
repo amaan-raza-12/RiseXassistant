@@ -178,9 +178,9 @@ class EthanAgent(AgentBase):
 
         # Configure speech settings and AI model
         self.set_params({
-            "end_of_speech_timeout": config.END_OF_SPEECH_TIMEOUT,
+            "end_of_speech_timeout": 600,  # Tuned for smart interruption (600ms)
             "attention_timeout": config.ATTENTION_TIMEOUT,
-            "inactivity_timeout": config.INACTIVITY_TIMEOUT,
+            "inactivity_timeout": 6000,    # Tuned for silence recovery (6s)
             "ai_model": config.AI_MODEL,
             # "static_greeting": "Your call may be monitored or recorded for quality and training purposes.",
             "static_greeting_no_barge": True,
@@ -195,6 +195,7 @@ class EthanAgent(AgentBase):
             "services", "pricing", "cost",
             "transfer", "speak to someone", "human",
             "emergency", "urgent",
+            "goodbye", "bye", "hang up", "end call"
         ])
 
         # Add pronunciation rules for TTS (SignalWire uses ${1} syntax for backreferences)
@@ -1215,7 +1216,8 @@ Return ONLY the JSON object, no other text.
                 "- APPOINTMENTS: check_calendar_availability, book_appointment, find_my_appointments, cancel_appointment\n"
                 "- BUSINESS INFO: get_business_hours, check_business_hours, get_location, get_services, search_faqs\n"
                 "- MESSAGES: save_message (customer leaves message), transfer_to_owner\n"
-                "- EMAIL: email_owner (customer emails owner)\n\n"
+                "- EMAIL: email_owner (customer emails owner)\n"
+                "- ENDING CALL: hangup_call (ALWAYS call this when the conversation is over)\n\n"
                 "Example booking flow:\n"
                 "1. Customer asks to book → CALL check_calendar_availability with the date\n"
                 "2. Tell them available times, get their choice\n"
@@ -1325,6 +1327,7 @@ Return ONLY the JSON object, no other text.
             "archive_email",
             "update_appointment",
             "respond_to_invite",
+            "hangup_call",
         ]
         default_ctx.add_step("greeting") \
             .set_text(greeting_prompt) \
@@ -1389,6 +1392,7 @@ Return ONLY the JSON object, no other text.
             "archive_email",
             "update_appointment",
             "respond_to_invite",
+            "hangup_call",
         ]
         valid_contexts = ["schedule", "cancel", "info", "message"]
 
@@ -1420,6 +1424,7 @@ Return ONLY the JSON object, no other text.
                 "email_owner",
                 "check_calendar_availability",
                 "book_appointment",
+                "hangup_call",
             ]) \
             .set_valid_steps(["wrap_up"]) \
             .set_valid_contexts(["message", "schedule"]) \
@@ -1523,6 +1528,7 @@ Return ONLY the JSON object, no other text.
                 "find_my_appointments",
                 "cancel_appointment",
                 "save_message",
+                "hangup_call",
             ]) \
             .set_valid_contexts(["default", "schedule", "cancel", "message"]) \
             .set_step_criteria("Question answered")
@@ -1560,7 +1566,7 @@ Return ONLY the JSON object, no other text.
                 "2. Confirm the owner will receive it\n"
                 "3. Ask if there's anything else you can help with\n"
             ) \
-            .set_functions(["check_calendar_availability", "book_appointment", "find_my_appointments", "cancel_appointment"]) \
+            .set_functions(["check_calendar_availability", "book_appointment", "find_my_appointments", "cancel_appointment", "hangup_call"]) \
             .set_valid_contexts(["default", "schedule", "cancel"]) \
             .set_step_criteria("Message confirmed and customer satisfied")
 
@@ -1579,6 +1585,7 @@ Return ONLY the JSON object, no other text.
                 "book_appointment",
                 "cancel_appointment",
                 "save_message",
+                "hangup_call",
             ]) \
             .set_valid_steps(["main_menu"]) \
             .set_valid_contexts(["schedule", "cancel", "info", "message"]) \
@@ -1625,6 +1632,7 @@ Return ONLY the JSON object, no other text.
                 "lookup_contact",
                 "search_contacts",
                 "search_faqs",
+                "hangup_call",
             ]) \
             .set_valid_steps(["owner_menu"]) \
             .set_step_criteria("Owner said what they want to do")
@@ -1674,6 +1682,7 @@ Return ONLY the JSON object, no other text.
                 "lookup_contact",
                 "search_contacts",
                 "search_faqs",
+                "hangup_call",
             ]) \
             .set_valid_steps(["review_messages", "review_emails", "review_calendar", "owner_wrap_up"]) \
             .set_step_criteria("Owner has completed their current task")
@@ -1704,6 +1713,7 @@ Return ONLY the JSON object, no other text.
                 "mark_email_read",
                 "archive_email",
                 "send_email",
+                "hangup_call",
             ]) \
             .set_valid_steps(["owner_menu", "review_emails", "owner_wrap_up"]) \
             .set_step_criteria("Owner finished reviewing messages")
@@ -1740,6 +1750,7 @@ Return ONLY the JSON object, no other text.
                 "get_messages",
                 "mark_message_read",
                 "delete_message",
+                "hangup_call",
             ]) \
             .set_valid_steps(["owner_menu", "review_messages", "owner_wrap_up"]) \
             .set_step_criteria("Owner finished reviewing emails")
@@ -1771,6 +1782,7 @@ Return ONLY the JSON object, no other text.
                 "mark_message_read",
                 "search_contacts",
                 "lookup_contact",
+                "hangup_call",
             ]) \
             .set_valid_steps(["owner_menu", "review_messages", "review_emails", "owner_wrap_up"]) \
             .set_step_criteria("Owner finished with calendar")
@@ -1804,6 +1816,7 @@ Return ONLY the JSON object, no other text.
                 "lookup_contact",
                 "search_contacts",
                 "search_faqs",
+                "hangup_call",
             ]) \
             .set_valid_steps(["owner_menu"]) \
             .set_step_criteria("Owner is done or has another request")
@@ -2036,6 +2049,33 @@ Return ONLY the JSON object, no other text.
                     "Let me get them on the line...",
                     "Putting you through...",
                     "Just a moment...",
+                ]
+            }
+        )
+
+        # Hangup Call
+        self.define_tool(
+            name="hangup_call",
+            description="End the call. Use this when the user says goodbye or when the conversation is finished.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "reason": {
+                        "type": ["string", "null"],
+                        "description": "Reason for ending the call (e.g. 'Customer goodbye', 'Task completed')"
+                    },
+                    "ending_message": {
+                        "type": ["string", "null"],
+                        "description": "Final message to say before hanging up (optional)"
+                    }
+                },
+            },
+            handler=self._hangup_call,
+            fillers={
+                "en-US": [
+                    "Goodbye!",
+                    "Have a great day!",
+                    "Closing the call...",
                 ]
             }
         )
@@ -3010,6 +3050,18 @@ Return ONLY the JSON object, no other text.
         result.connect(owner_phone)
 
         return result
+
+    @log_swaig_call
+    def _hangup_call(self, args: Dict, raw_data: Dict) -> SwaigFunctionResult:
+        """End the call"""
+        reason = args.get("reason", "Call ended")
+        ending_message = args.get("ending_message", "Have a great day!")
+        
+        # Return the ending message. The agent will speak this.
+        # Ideally, we would emit a hangup signal, but standard SWAIG tools return speech.
+        return SwaigFunctionResult(
+            ending_message
+        )
 
     # ==================== Owner Function Handlers ====================
 
